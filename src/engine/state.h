@@ -76,6 +76,8 @@ struct EngineState {
 
 void trace_buf(const char * tag, int layer, const float * v, int64_t n);
 
+void prefill_trunk(EngineState & st, const int32_t * tokens, int count, float * last_norm);
+
 void layer_attention(EngineState & st, const format::Layer & layer, int layer_index);
 void layer_gdn(EngineState & st, const format::Layer & layer, int layer_index);
 void layer_moe(EngineState & st, const format::Layer & layer, int layer_index,

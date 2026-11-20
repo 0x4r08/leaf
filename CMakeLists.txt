@@ -32,6 +32,7 @@ add_library(leaf_core STATIC
     src/engine/layer_gdn.cpp
     src/engine/layer_moe.cpp
     src/engine/ops.cpp
+    src/engine/prefill.cpp
 )
 
 target_include_directories(leaf_core PUBLIC src)

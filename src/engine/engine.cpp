@@ -175,6 +175,21 @@ const float * Engine::eval(int32_t token, int32_t pos) {
     return impl.logits.data();
 }
 
+const float * Engine::prefill(const int32_t * tokens, int count, int start_pos) {
+    Impl & impl = *impl_;
+    EngineState & st = impl.st;
+    const auto & hp = st.model->hparams();
+    if (count <= 0) {
+        return impl.logits.data();
+    }
+    st.pos = start_pos;
+    prefill_trunk(st, tokens, count, impl.normbuf.data());
+    rmsnorm_tensor(impl.normbuf.data(), st.model->output_norm(), hp.n_embd, hp.eps);
+    matvec(st.pool, st.model->output(), impl.normbuf.data(), impl.logits.data(), hp.n_vocab, hp.n_embd);
+    if (st.cfg.trace) trace_buf("result_output", -1, impl.logits.data(), hp.n_vocab);
+    return impl.logits.data();
+}
+
 const std::vector<float> & Engine::logits() const {
     return impl_->logits;
 }

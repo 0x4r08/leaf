@@ -126,10 +126,7 @@ int main(int argc, char ** argv) {
     }
 
     if (args.logits) {
-        int pos = 0;
-        for (int32_t id : ids) {
-            eng->eval(id, pos++);
-        }
+        eng->prefill(ids.data(), int(ids.size()), 0);
         const auto & logits = eng->logits();
         std::vector<int32_t> order(logits.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = int32_t(i);
@@ -152,8 +149,9 @@ int main(int argc, char ** argv) {
     const auto t0 = std::chrono::steady_clock::now();
     int32_t last = ids.back();
     int pos = 0;
-    for (size_t i = 0; i + 1 < ids.size(); ++i) {
-        eng->eval(ids[i], pos++);
+    if (ids.size() > 1) {
+        eng->prefill(ids.data(), int(ids.size()) - 1, 0);
+        pos = int(ids.size()) - 1;
     }
     const auto t1 = std::chrono::steady_clock::now();
 
