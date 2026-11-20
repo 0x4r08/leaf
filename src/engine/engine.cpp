@@ -171,6 +171,7 @@ const float * Engine::eval(int32_t token, int32_t pos) {
     if (st.cfg.trace) trace_buf("result_norm", -1, impl.normbuf.data(), hp.n_embd);
 
     matvec(st.pool, model.output(), impl.normbuf.data(), impl.logits.data(), hp.n_vocab, hp.n_embd);
+    if (st.cfg.trace) trace_buf("result_output", -1, impl.logits.data(), hp.n_vocab);
     return impl.logits.data();
 }
 

@@ -55,6 +55,10 @@ if(LEAF_TESTS)
     add_executable(test_model tests/test_model.cpp)
     target_link_libraries(test_model PRIVATE leaf_core)
     add_test(NAME model COMMAND test_model ${CMAKE_SOURCE_DIR}/../model/Sage-A1.5.APEX-I-MiniPlus-V2.1.gguf)
+
+    add_executable(test_engine tests/test_engine.cpp)
+    target_link_libraries(test_engine PRIVATE leaf_core)
+    add_test(NAME engine COMMAND test_engine ${CMAKE_SOURCE_DIR}/../model/Sage-A1.5.APEX-I-MiniPlus-V2.1.gguf)
 endif()
 
 if(LEAF_CUDA)
