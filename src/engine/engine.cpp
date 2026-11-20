@@ -7,6 +7,10 @@
 #include "engine/ops.h"
 #include "quant/quant.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 namespace leaf::engine {
 
 void trace_buf(const char * tag, int layer, const float * v, int64_t n) {
@@ -35,10 +39,58 @@ struct Engine::Impl {
     EngineState st;
     std::vector<float> logits;
     std::vector<float> normbuf;
+#if defined(LEAF_CUDA)
+    std::unique_ptr<cuda::Context> gpu;
+    std::vector<void *> gpu_buffers;
+
+    ~Impl() {
+        if (gpu) {
+            std::fprintf(stderr, "leaf: gpu gemv %.1f ms / %d calls, matmul %.1f ms / %d calls\n",
+                         gpu->gemv_ms(), gpu->gemv_calls(), gpu->matmul_ms(), gpu->matmul_calls());
+            for (void * p : gpu_buffers) gpu->release(p);
+        }
+    }
+#endif
 
     explicit Impl(const format::Model & model, const Config & cfg)
         : st(&model, cfg) {}
 };
+
+#if defined(LEAF_CUDA)
+namespace {
+
+void upload_tensor(Engine::Impl & impl, const format::TensorRef & ref) {
+    if (!ref.valid() || ref.device || !impl.gpu) return;
+    const uint64_t in = ref.info->dims[0];
+    const uint64_t elems = ref.info->element_count();
+    const uint64_t rows = elems / in;
+    const uint64_t bytes = elems * sizeof(uint16_t);
+    if (impl.gpu->free_bytes() < bytes + 640ull * 1024 * 1024) {
+        return;
+    }
+    void * dev = impl.gpu->alloc(bytes);
+    if (!dev) return;
+
+    const uint64_t chunk_rows = std::max<uint64_t>(1, (16ull * 1024 * 1024) / (in * sizeof(float)));
+    std::vector<float> fbuf(size_t(std::min<uint64_t>(chunk_rows, rows) * in));
+    std::vector<uint16_t> hbuf(size_t(std::min<uint64_t>(chunk_rows, rows) * in));
+    for (uint64_t r0 = 0; r0 < rows; r0 += chunk_rows) {
+        const uint64_t nr = std::min<uint64_t>(chunk_rows, rows - r0);
+        for (uint64_t r = 0; r < nr; ++r) {
+            quant::dequantize_row(ref.type, ref.row(r0 + r), fbuf.data() + r * in, int64_t(in));
+        }
+        for (uint64_t i = 0; i < nr * in; ++i) {
+            hbuf[size_t(i)] = quant::float_to_half(fbuf[size_t(i)]);
+        }
+        impl.gpu->upload(static_cast<uint8_t *>(dev) + r0 * in * sizeof(uint16_t),
+                         hbuf.data(), size_t(nr * in * sizeof(uint16_t)));
+        impl.gpu->sync();
+    }
+    ref.device = dev;
+    impl.gpu_buffers.push_back(dev);
+}
+}  // namespace
+#endif
 
 Engine::Engine() = default;
 Engine::~Engine() = default;
@@ -118,6 +170,19 @@ std::unique_ptr<Engine> Engine::create(const format::Model & model, const Config
     engine->impl_->logits.assign(size_t(hp.n_vocab), 0.0f);
     engine->impl_->normbuf.assign(size_t(embd), 0.0f);
 
+#if defined(LEAF_CUDA)
+    if (config.gpu) {
+        engine->impl_->gpu = std::make_unique<cuda::Context>();
+        std::string gpu_error;
+        if (!engine->impl_->gpu->init(gpu_error)) {
+            engine->impl_->gpu.reset();
+        } else {
+            const bool use_gpu_decode = config.gpu_decode >= 0 ? (config.gpu_decode != 0) : (config.ctx <= 64);
+            engine->impl_->gpu->set_decode_enabled(use_gpu_decode);
+        }
+    }
+#endif
+
     if (config.expert_cache_mb > 0) {
         size_t gate_max = 0, up_max = 0, down_max = 0;
         for (const format::Layer & l : model.layers()) {
@@ -131,6 +196,32 @@ std::unique_ptr<Engine> Engine::create(const format::Model & model, const Config
             std::fprintf(stderr, "expert cache disabled: %s\n", cache_error.c_str());
         }
     }
+#if defined(LEAF_CUDA)
+    if (engine->impl_->gpu && engine->impl_->gpu->ready()) {
+        Engine::Impl & impl = *engine->impl_;
+        upload_tensor(impl, model.output());
+        for (int i = 0; i < hp.n_layer_trunk; ++i) {
+            const format::Layer & l = engine->impl_->st.model->layers()[size_t(i)];
+            if (l.full_attn) {
+                upload_tensor(impl, l.wq);
+                upload_tensor(impl, l.wk);
+                upload_tensor(impl, l.wv);
+                upload_tensor(impl, l.wo);
+            } else {
+                upload_tensor(impl, l.wqkv);
+                upload_tensor(impl, l.wgate);
+                upload_tensor(impl, l.ssm_out);
+            }
+            upload_tensor(impl, l.gate_shexp);
+            upload_tensor(impl, l.up_shexp);
+            upload_tensor(impl, l.down_shexp);
+        }
+        std::fprintf(stderr, "leaf: gpu=%s uploaded=%.1f MiB free=%.1f MiB\n",
+                     engine->impl_->gpu->device_name().c_str(),
+                     (engine->impl_->gpu->total_bytes() - engine->impl_->gpu->free_bytes()) / (1024.0 * 1024.0),
+                     engine->impl_->gpu->free_bytes() / (1024.0 * 1024.0));
+    }
+#endif
     return engine;
 }
 

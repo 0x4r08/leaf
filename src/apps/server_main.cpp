@@ -343,6 +343,9 @@ int main(int argc, char ** argv) {
         else if (a == "-t" || a == "--threads") srv.cfg.threads = std::atoi(next().c_str());
         else if (a == "--expert-cache-mb") srv.cfg.expert_cache_mb = std::atoi(next().c_str());
         else if (a == "--no-expert-cache") srv.cfg.expert_cache_mb = 0;
+        else if (a == "--no-gpu") srv.cfg.gpu = false;
+        else if (a == "--gpu") srv.cfg.gpu = true;
+        else if (a == "--gpu-decode") srv.cfg.gpu_decode = 1;
         else if (a == "--no-oom-sacrifice") { /* stripped earlier */ }
         else if (a == "-h" || a == "--help") {
             std::printf("usage: leaf-server -m MODEL [--host H] [--port P] [-c N] [-t N]\n");

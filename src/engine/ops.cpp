@@ -6,6 +6,10 @@
 
 #include "quant/quant.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 namespace leaf::engine {
 
 float dot_f32(const float * a, const float * b, int64_t n) {
@@ -102,6 +106,14 @@ constexpr int64_t kRowGrain = 4;
 
 void matvec(os::ThreadPool & pool, const TensorRef & w, const float * x, float * y,
             int64_t out_dim, int64_t in_dim, int64_t row_offset) {
+#if defined(LEAF_CUDA)
+    if (w.device && row_offset == 0 && cuda::gpu_context() && cuda::gpu_context()->ready() &&
+        cuda::gpu_context()->decode_enabled()) {
+        if (cuda::gpu_context()->gemv_f16(w.device, x, y, int(out_dim), int(in_dim))) {
+            return;
+        }
+    }
+#endif
     thread_local std::vector<uint8_t> act_storage;
     act_storage.resize(quant::activation_bytes(w.type, in_dim));
     quant::quantize_activation_blocks(w.type, x, act_storage.data(), in_dim);
@@ -119,6 +131,13 @@ void matvec(os::ThreadPool & pool, const TensorRef & w, const float * x, float *
 
 void matmul(os::ThreadPool & pool, const TensorRef & w, const float * x, int64_t tokens,
             float * y, int64_t out_dim, int64_t in_dim, int64_t row_offset) {
+#if defined(LEAF_CUDA)
+    if (w.device && row_offset == 0 && cuda::gpu_context() && cuda::gpu_context()->ready()) {
+        if (cuda::gpu_context()->matmul_f16(w.device, x, y, int(tokens), int(out_dim), int(in_dim))) {
+            return;
+        }
+    }
+#endif
     const size_t act_bytes = quant::activation_bytes(w.type, in_dim);
     thread_local std::vector<uint8_t> act_storage;
     act_storage.resize(size_t(tokens) * act_bytes);

@@ -16,9 +16,29 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-add_compile_options(-O3 -fno-math-errno -fno-trapping-math)
+add_compile_options(
+    $<$<COMPILE_LANGUAGE:CXX>:-O3>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-math-errno>
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-trapping-math>
+)
 
-add_library(leaf_core STATIC
+if(LEAF_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        enable_language(CUDA)
+        set(CMAKE_CUDA_STANDARD 17)
+        set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+        set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89")
+        find_package(CUDAToolkit REQUIRED)
+        message(STATUS "CUDA backend enabled: ${CMAKE_CUDA_COMPILER}")
+    else()
+        message(STATUS "CUDA compiler not found, building CPU-only")
+        set(LEAF_CUDA OFF)
+    endif()
+endif()
+
+set(LEAF_SOURCES
     src/os/hw.cpp
     src/os/oom.cpp
     src/os/sched.cpp
@@ -38,10 +58,24 @@ add_library(leaf_core STATIC
     src/engine/prefill.cpp
 )
 
+if(LEAF_CUDA)
+    list(APPEND LEAF_SOURCES
+        src/cuda/cuda_ctx.cpp
+        src/cuda/fused_ops.cu
+    )
+endif()
+
+add_library(leaf_core STATIC ${LEAF_SOURCES})
+
 set_source_files_properties(src/quant/f16c.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mf16c;-mfma;-ffp-contract=off")
 
 target_include_directories(leaf_core PUBLIC src)
 target_link_libraries(leaf_core PUBLIC pthread)
+
+if(LEAF_CUDA)
+    target_compile_definitions(leaf_core PUBLIC LEAF_CUDA=1)
+    target_link_libraries(leaf_core PUBLIC CUDA::cublas CUDA::cudart)
+endif()
 
 add_executable(leaf src/apps/cli_main.cpp)
 target_link_libraries(leaf PRIVATE leaf_core)
@@ -68,24 +102,10 @@ if(LEAF_TESTS)
     add_executable(test_engine tests/test_engine.cpp)
     target_link_libraries(test_engine PRIVATE leaf_core)
     add_test(NAME engine COMMAND test_engine ${CMAKE_SOURCE_DIR}/../model/Sage-A1.5.APEX-I-MiniPlus-V2.1.gguf)
-endif()
 
-if(LEAF_CUDA)
-    include(CheckLanguage)
-    check_language(CUDA)
-    if(CMAKE_CUDA_COMPILER)
-        enable_language(CUDA)
-        set(CMAKE_CUDA_STANDARD 17)
-        set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-        find_package(CUDAToolkit REQUIRED)
-        message(STATUS "CUDA backend enabled: ${CMAKE_CUDA_COMPILER}")
-        target_compile_definitions(leaf_core PUBLIC LEAF_CUDA=1)
-    else()
-        message(STATUS "CUDA compiler not found, building CPU-only")
-        set(LEAF_CUDA OFF)
-    endif()
-else()
-    message(STATUS "CUDA backend disabled by option")
+    add_executable(test_cuda tests/test_cuda.cpp)
+    target_link_libraries(test_cuda PRIVATE leaf_core)
+    add_test(NAME cuda COMMAND test_cuda)
 endif()
 
 message(STATUS "leaf build type: ${CMAKE_BUILD_TYPE}")

@@ -27,9 +27,10 @@ public:
     const Config & config() const;
     EngineState & state();
 
+    struct Impl;
+
 private:
     Engine();
-    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 

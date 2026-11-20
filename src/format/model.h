@@ -51,6 +51,7 @@ struct TensorRef {
     const TensorInfo * info = nullptr;
     const uint8_t * data = nullptr;
     TensorType type = TensorType::F32;
+    mutable void * device = nullptr;  // optional FP16 copy in VRAM
 
     bool valid() const { return info != nullptr; }
     const uint8_t * row(uint64_t index) const {

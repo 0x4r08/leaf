@@ -19,6 +19,8 @@ struct Config {
     int ram_limit_mb = 0;
     std::string kv_type = "f16";
     int expert_cache_mb = 0;
+    bool gpu = true;
+    int gpu_decode = -1;
     bool trace = false;
 };
 

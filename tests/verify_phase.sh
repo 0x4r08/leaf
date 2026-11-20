@@ -25,6 +25,11 @@ echo "[2/5] model loader"
 echo "[3/5] engine stream parity"
 "$BUILD/test_engine" "$MODEL"
 
+if [ -x "$BUILD/test_cuda" ]; then
+    echo "[3b/5] cuda differential"
+    "$BUILD/test_cuda"
+fi
+
 echo "[4/5] anonymity"
 if grep -rnE 'llama\.cpp|strata|vllm|sglang' \
     "$ROOT/src" "$ROOT/tests" "$ROOT/scripts" "$ROOT/CMakeLists.txt" \
