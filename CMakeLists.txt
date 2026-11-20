@@ -21,8 +21,10 @@ add_compile_options(-O3 -fno-math-errno -fno-trapping-math)
 add_library(leaf_core STATIC
     src/os/oom.cpp
     src/format/gguf.cpp
+    src/format/model.cpp
     src/format/unicode.cpp
     src/format/vocab.cpp
+    src/quant/quant.cpp
 )
 
 target_include_directories(leaf_core PUBLIC src)
@@ -42,6 +44,10 @@ if(LEAF_TESTS)
     add_executable(test_token tests/test_token.cpp)
     target_link_libraries(test_token PRIVATE leaf_core)
     add_test(NAME token COMMAND test_token ${CMAKE_SOURCE_DIR}/../model/Sage-A1.5.APEX-I-MiniPlus-V2.1.gguf)
+
+    add_executable(test_model tests/test_model.cpp)
+    target_link_libraries(test_model PRIVATE leaf_core)
+    add_test(NAME model COMMAND test_model ${CMAKE_SOURCE_DIR}/../model/Sage-A1.5.APEX-I-MiniPlus-V2.1.gguf)
 endif()
 
 if(LEAF_CUDA)

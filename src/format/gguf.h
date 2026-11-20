@@ -108,7 +108,7 @@ public:
     const TensorInfo * tensor(const std::string & name) const;
 
     const uint8_t * tensor_data(const TensorInfo & info) const {
-        return data_ + info.offset;
+        return data_ + data_offset_ + info.offset;
     }
     uint64_t data_offset() const { return data_offset_; }
     uint64_t file_size() const { return file_size_; }
