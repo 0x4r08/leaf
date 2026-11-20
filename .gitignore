@@ -1,0 +1,14 @@
+build/
+build-*/
+dist/
+*.o
+*.a
+*.so
+*.so.*
+*.d
+*.log
+*.tmp
+.cache/
+compile_commands.json
+out/
+bench-results/
