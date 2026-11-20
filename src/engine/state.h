@@ -21,6 +21,7 @@ struct Config {
     int expert_cache_mb = 0;
     bool gpu = true;
     int gpu_decode = -1;
+    bool gpu_attn = false;
     bool trace = false;
 };
 

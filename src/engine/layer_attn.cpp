@@ -3,6 +3,10 @@
 #include "os/hw.h"
 #include "quant/quant.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -49,6 +53,26 @@ void layer_attention(EngineState & st, const format::Layer & layer, int layer_in
         cache.len = pos + 1;
     }
     const int n_past = cache.len;
+    const int cache_index = st.attn_index[size_t(layer_index)];
+
+#if defined(LEAF_CUDA)
+    if (st.cfg.gpu_attn && cuda::gpu_context() && cuda::gpu_context()->kv_ready()) {
+        cuda::gpu_context()->kv_append(cache_index, pos, cache.k.data() + int64_t(pos) * kv_dim,
+                                       cache.v.data() + int64_t(pos) * kv_dim, kv_dim);
+        if (cuda::gpu_context()->attention_decode(cache_index, ws.qg.data(), n_head, n_past, kv_dim,
+                                                  head_dim, head_dim * 2, group, scale,
+                                                  ws.attn_ctx.data())) {
+            for (int h = 0; h < n_head; ++h) {
+                const float * gate = ws.qg.data() + int64_t(h) * head_dim * 2 + head_dim;
+                float * out = ws.attn_ctx.data() + int64_t(h) * head_dim;
+                for (int d = 0; d < head_dim; ++d) out[d] *= sigmoid(gate[d]);
+            }
+            matvec(st.pool, layer.wo, ws.attn_ctx.data(), ws.attn_proj.data(), hp.n_embd,
+                   hp.attn_out_dim());
+            return;
+        }
+    }
+#endif
 
     st.pool.parallel_for(n_head, [&](int64_t h, int) {
         thread_local std::vector<float> scores;

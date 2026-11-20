@@ -2,6 +2,10 @@
 #include "engine/state.h"
 #include "quant/quant.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -81,10 +85,10 @@ void layer_moe(EngineState & st, const format::Layer & layer, int layer_index,
         TensorRef down_ref = layer.down_exps;
         int64_t row_off_gate = int64_t(e) * n_ff;
         int64_t row_off_down = int64_t(e) * embd;
+        const uint8_t * gsrc = layer.gate_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+        const uint8_t * usrc = layer.up_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+        const uint8_t * dsrc = layer.down_exps.data + int64_t(e) * int64_t(down_expert_bytes);
         if (st.experts.enabled()) {
-            const uint8_t * gsrc = layer.gate_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
-            const uint8_t * usrc = layer.up_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
-            const uint8_t * dsrc = layer.down_exps.data + int64_t(e) * int64_t(down_expert_bytes);
             const auto entry = st.experts.get(layer_index, e, gsrc, gate_expert_bytes,
                                               usrc, gate_expert_bytes, dsrc, down_expert_bytes);
             gate_ref.data = entry.gate;
@@ -93,6 +97,18 @@ void layer_moe(EngineState & st, const format::Layer & layer, int layer_index,
             row_off_gate = 0;
             row_off_down = 0;
         }
+
+#if defined(LEAF_CUDA)
+        if (cuda::gpu_context() && cuda::gpu_context()->moe_ready()) {
+            if (cuda::gpu_context()->moe_run(int(layer.gate_exps.type), gsrc, usrc, dsrc,
+                                             input, 1, ws.expert_out.data())) {
+                for (int i = 0; i < embd; ++i) {
+                    ws.moe[size_t(i)] += p * ws.expert_out[size_t(i)];
+                }
+                continue;
+            }
+        }
+#endif
 
         matvec(st.pool, gate_ref, input, ws.gate_buf.data(), n_ff, embd, row_off_gate);
         matvec(st.pool, up_ref, input, ws.up_buf.data(), n_ff, embd, row_off_gate);

@@ -77,9 +77,12 @@ and the measured benchmark rows are the current parity contract.
 
 Working: GGUF v3 loader, BPE tokenizer, every weight format in the container,
 Gated DeltaNet layers, GQA attention with partial rotary embedding, routed and
-shared experts, batched prefill, greedy/temperature sampling, OpenAI-style
-server, parity tracing.
+shared experts, batched 4,096-token prefill chunks, greedy/temperature
+sampling, OpenAI-style server, parity tracing, CUDA FP16 dense projections,
+CUDA FP16 expert streaming, optional GPU decode attention and a bounded LFU
+host expert cache. `BENCHMARK.md` lists every measured row.
 
-Pending: GPU kernels, Q8/Q4 KV modes, 8k-256k sessions, native multi-token
-prediction, prefix caching and continuous batching. `BENCHMARK.md` lists the
-measured rows and explicitly marks the unmeasured gates.
+Flags: `--no-gpu` (portable integer path), `--gpu-decode` (FP16 decode GEMV),
+`--gpu-attn` (GPU KV mirror and decode attention), `--expert-cache-mb N`.
+The default keeps the verified greedy stream; the opt-in GPU decode paths are
+faster on some shapes and are measured per shape.

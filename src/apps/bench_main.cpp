@@ -23,6 +23,7 @@ struct Args {
     int expert_cache_mb = 0;
     bool gpu = true;
     int gpu_decode = -1;
+    bool gpu_attn = false;
     std::string json;
 };
 
@@ -72,6 +73,7 @@ int main(int argc, char ** argv) {
         else if (a == "--no-gpu") args.gpu = false;
         else if (a == "--gpu") args.gpu = true;
         else if (a == "--gpu-decode") args.gpu_decode = 1;
+        else if (a == "--gpu-attn") args.gpu_attn = true;
         else if (a == "--ssd-stream" || a == "--no-ssd-stream") { /* mmap path only */ }
         else if (a == "-h" || a == "--help") {
             std::printf("usage: leaf-bench -m MODEL [--ctx N] [--prompt-tokens N] [--gen-tokens N]\n");
@@ -100,6 +102,7 @@ int main(int argc, char ** argv) {
     cfg.expert_cache_mb = args.expert_cache_mb;
     cfg.gpu = args.gpu;
     cfg.gpu_decode = args.gpu_decode;
+    cfg.gpu_attn = args.gpu_attn;
     auto eng = engine::Engine::create(*model, cfg, error);
     if (!eng) {
         std::fprintf(stderr, "%s\n", error.c_str());

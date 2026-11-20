@@ -216,10 +216,22 @@ std::unique_ptr<Engine> Engine::create(const format::Model & model, const Config
             upload_tensor(impl, l.up_shexp);
             upload_tensor(impl, l.down_shexp);
         }
-        std::fprintf(stderr, "leaf: gpu=%s uploaded=%.1f MiB free=%.1f MiB\n",
+        std::string moe_error;
+        if (!engine->impl_->gpu->moe_init(4096, hp.n_embd, hp.n_ff_exp, moe_error)) {
+            std::fprintf(stderr, "leaf: gpu expert path disabled: %s\n", moe_error.c_str());
+        }
+        int attn_layers = 0;
+        for (int i = 0; i < hp.n_layer_trunk; ++i) {
+            if (model.layers()[size_t(i)].full_attn) ++attn_layers;
+        }
+        if (config.gpu_attn && attn_layers > 0 && !engine->impl_->gpu->kv_init(attn_layers, config.ctx, hp.attn_kv_dim())) {
+            std::fprintf(stderr, "leaf: gpu kv disabled for ctx=%d\n", config.ctx);
+        }
+        std::fprintf(stderr, "leaf: gpu=%s uploaded=%.1f MiB free=%.1f MiB expert_path=%d\n",
                      engine->impl_->gpu->device_name().c_str(),
                      (engine->impl_->gpu->total_bytes() - engine->impl_->gpu->free_bytes()) / (1024.0 * 1024.0),
-                     engine->impl_->gpu->free_bytes() / (1024.0 * 1024.0));
+                     engine->impl_->gpu->free_bytes() / (1024.0 * 1024.0),
+                     engine->impl_->gpu->moe_ready() ? 1 : 0);
     }
 #endif
     return engine;
@@ -287,8 +299,13 @@ const float * Engine::prefill(const int32_t * tokens, int count, int start_pos) 
     if (count <= 0) {
         return impl.logits.data();
     }
-    st.pos = start_pos;
-    prefill_trunk(st, tokens, count, impl.normbuf.data());
+    int done = 0;
+    while (done < count) {
+        const int chunk = std::min(count - done, 4096);
+        st.pos = start_pos + done;
+        prefill_trunk(st, tokens + done, chunk, impl.normbuf.data());
+        done += chunk;
+    }
     rmsnorm_tensor(impl.normbuf.data(), st.model->output_norm(), hp.n_embd, hp.eps);
     matvec(st.pool, st.model->output(), impl.normbuf.data(), impl.logits.data(), hp.n_vocab, hp.n_embd);
     if (st.cfg.trace) trace_buf("result_output", -1, impl.logits.data(), hp.n_vocab);

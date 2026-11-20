@@ -61,6 +61,8 @@ set(LEAF_SOURCES
 if(LEAF_CUDA)
     list(APPEND LEAF_SOURCES
         src/cuda/cuda_ctx.cpp
+        src/cuda/attn_flash.cu
+        src/cuda/dequant.cu
         src/cuda/fused_ops.cu
     )
 endif()

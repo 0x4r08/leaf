@@ -32,9 +32,26 @@ public:
     // Row-major Y[T,M] = X[T,K] * W[M,K]^T with FP16 weights.
     bool matmul_f16(const void * w, const float * x, float * y, int tokens, int m, int k);
 
+    // Routed expert triplet: quantized gate/up/down -> FP16 tensor cores.
+    bool moe_init(int max_tokens, int embd, int ff, std::string & error);
+    bool moe_ready() const;
+    bool moe_run(int type, const void * gate, const void * up, const void * down,
+                 const float * x, int tokens, float * out);
+
+    // GPU mirror of the paged KV cache. Returns false when it does not fit.
+    bool kv_init(int layers, int ctx, int kv_dim);
+    bool kv_ready() const { return kv_ready_; }
+    bool kv_append(int layer, int pos, const uint16_t * k, const uint16_t * v, int kv_dim);
+    bool kv_upload_chunk(int layer, int start, int count, const uint16_t * k,
+                         const uint16_t * v, int kv_dim);
+    bool attention_decode(int layer, const float * q, int n_head, int n_past, int kv_dim,
+                          int head_dim, int q_stride, int group, float scale, float * out);
+    int kv_ctx() const { return kv_ctx_; }
+
     void sync();
     void set_decode_enabled(bool enabled) { decode_enabled_ = enabled; }
     bool decode_enabled() const { return decode_enabled_; }
+    bool moe_enabled() const { return moe_enabled_; }
     double gemv_ms() const;
     double matmul_ms() const;
     int gemv_calls() const;
@@ -45,6 +62,9 @@ private:
     Impl * impl_ = nullptr;
     bool ready_ = false;
     bool decode_enabled_ = false;
+    bool moe_enabled_ = false;
+    bool kv_ready_ = false;
+    int kv_ctx_ = 0;
     size_t used_bytes_ = 0;
     std::string device_name_;
 };

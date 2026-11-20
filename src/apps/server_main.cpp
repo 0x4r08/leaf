@@ -346,6 +346,7 @@ int main(int argc, char ** argv) {
         else if (a == "--no-gpu") srv.cfg.gpu = false;
         else if (a == "--gpu") srv.cfg.gpu = true;
         else if (a == "--gpu-decode") srv.cfg.gpu_decode = 1;
+        else if (a == "--gpu-attn") srv.cfg.gpu_attn = true;
         else if (a == "--no-oom-sacrifice") { /* stripped earlier */ }
         else if (a == "-h" || a == "--help") {
             std::printf("usage: leaf-server -m MODEL [--host H] [--port P] [-c N] [-t N]\n");

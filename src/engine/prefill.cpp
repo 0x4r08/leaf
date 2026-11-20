@@ -3,6 +3,10 @@
 #include "os/hw.h"
 #include "quant/quant.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -96,6 +100,14 @@ void batch_attention(EngineState & st, const format::Layer & layer, int layer_in
     }
     const int n_past = start + int(T);
     cache.len = n_past;
+
+#if defined(LEAF_CUDA)
+    if (cuda::gpu_context() && cuda::gpu_context()->kv_ready()) {
+        cuda::gpu_context()->kv_upload_chunk(st.attn_index[size_t(layer_index)], start, int(T),
+                                             cache.k.data() + int64_t(start) * kv_dim,
+                                             cache.v.data() + int64_t(start) * kv_dim, kv_dim);
+    }
+#endif
 
     st.pool.parallel_for(T * n_head, [&](int64_t i, int) {
         thread_local std::vector<float> scores;
@@ -318,6 +330,11 @@ void batch_moe(EngineState & st, const format::Layer & layer, int layer_index, B
     const size_t gate_expert_bytes = size_t(hp.n_ff_exp) * gate_row_bytes;
     const size_t down_expert_bytes = size_t(embd) * down_row_bytes;
 
+    bool gpu_moe = false;
+#if defined(LEAF_CUDA)
+    gpu_moe = cuda::gpu_context() && cuda::gpu_context()->moe_ready();
+#endif
+
     for (int e = 0; e < n_expert; ++e) {
         const auto & rows = members[size_t(e)];
         const int64_t ne = int64_t(rows.size());
@@ -336,10 +353,10 @@ void batch_moe(EngineState & st, const format::Layer & layer, int layer_index, B
         TensorRef down_ref = layer.down_exps;
         int64_t row_off_gate = int64_t(e) * hp.n_ff_exp;
         int64_t row_off_down = int64_t(e) * embd;
+        const uint8_t * gsrc = layer.gate_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+        const uint8_t * usrc = layer.up_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+        const uint8_t * dsrc = layer.down_exps.data + int64_t(e) * int64_t(down_expert_bytes);
         if (st.experts.enabled()) {
-            const uint8_t * gsrc = layer.gate_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
-            const uint8_t * usrc = layer.up_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
-            const uint8_t * dsrc = layer.down_exps.data + int64_t(e) * int64_t(down_expert_bytes);
             const auto entry = st.experts.get(layer_index, e, gsrc, gate_expert_bytes,
                                               usrc, gate_expert_bytes, dsrc, down_expert_bytes);
             gate_ref.data = entry.gate;
@@ -348,6 +365,20 @@ void batch_moe(EngineState & st, const format::Layer & layer, int layer_index, B
             row_off_gate = 0;
             row_off_down = 0;
         }
+
+#if defined(LEAF_CUDA)
+        if (gpu_moe && cuda::gpu_context()->moe_run(int(layer.gate_exps.type), gsrc, usrc, dsrc,
+                                                    b.gather.data(), int(ne), b.edown.data())) {
+            for (int64_t i = 0; i < ne; ++i) {
+                const int32_t t = rows[size_t(i)];
+                const float p = probs[size_t(e)][size_t(i)];
+                float * dst = b.moe.data() + int64_t(t) * embd;
+                const float * src = b.edown.data() + i * embd;
+                for (int j = 0; j < embd; ++j) dst[j] += p * src[j];
+            }
+            continue;
+        }
+#endif
 
         matmul(st.pool, gate_ref, b.gather.data(), ne, b.egate.data(), hp.n_ff_exp, embd, row_off_gate);
         matmul(st.pool, up_ref, b.gather.data(), ne, b.eup.data(), hp.n_ff_exp, embd, row_off_gate);

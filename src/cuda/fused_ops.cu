@@ -32,6 +32,22 @@ __global__ void rmsnorm_kernel(float * x, const float * weight, int n, float eps
 
 }  // namespace
 
+__global__ void swiglu_kernel(const float * gate, const float * up, __half * out, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        const float g = gate[i];
+        out[i] = __float2half((g / (1.0f + __expf(-g))) * up[i]);
+    }
+}
+
+extern "C" void leaf_swiglu_f32_to_f16(const float * gate, const float * up, void * out, int n,
+                                       void * stream) {
+    const int threads = 256;
+    const int blocks = (n + threads - 1) / threads;
+    swiglu_kernel<<<blocks, threads, 0, static_cast<cudaStream_t>(stream)>>>(
+        gate, up, static_cast<__half *>(out), n);
+}
+
 extern "C" void leaf_f32_to_f16(const float * src, void * dst, int n, void * stream) {
     const int threads = 256;
     const int blocks = (n + threads - 1) / threads;

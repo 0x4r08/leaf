@@ -8,9 +8,19 @@
 #include <cstring>
 #include <vector>
 
+#include "format/gguf.h"
+#include "quant/iq_tables.h"
 #include "quant/quant.h"
 
 extern "C" void leaf_f32_to_f16(const float * src, void * dst, int n, void * stream);
+extern "C" void leaf_dequant_to_f16(const void * src, void * dst, int64_t n, int type,
+                                    const void * grid, const void * signs, const void * mask,
+                                    void * stream);
+extern "C" void leaf_swiglu_f32_to_f16(const float * gate, const float * up, void * out, int n,
+                                       void * stream);
+extern "C" void leaf_attention_decode(const void * k_cache, const void * v_cache, const float * q,
+                                      void * out, int n_head, int n_past, int kv_dim, int head_dim,
+                                      int q_stride, int group, float scale, void * stream);
 
 namespace leaf::cuda {
 
@@ -34,6 +44,30 @@ struct Context::Impl {
     double matmul_ms = 0.0;
     int gemv_calls = 0;
     int matmul_calls = 0;
+
+    int moe_max_tokens = 0;
+    int moe_embd = 0;
+    int moe_ff = 0;
+    void * moe_q[3] = {nullptr, nullptr, nullptr};
+    size_t moe_q_bytes = 0;
+    void * moe_gate_h = nullptr;
+    void * moe_up_h = nullptr;
+    void * moe_down_h = nullptr;
+    void * moe_x_h = nullptr;
+    void * moe_gate_out = nullptr;
+    void * moe_up_out = nullptr;
+    void * moe_act_h = nullptr;
+    void * moe_out = nullptr;
+    void * iq_grid = nullptr;
+    void * iq_signs = nullptr;
+    void * iq_mask = nullptr;
+
+    std::vector<void *> kv_k;
+    std::vector<void *> kv_v;
+    void * attn_q = nullptr;
+    size_t attn_q_bytes = 0;
+    void * attn_out = nullptr;
+    size_t attn_out_bytes = 0;
 };
 
 Context::Context() : impl_(new Impl()) {}
@@ -47,6 +81,22 @@ Context::~Context() {
         if (impl_->x_half) cudaFree(impl_->x_half);
         if (impl_->scratch) cudaFree(impl_->scratch);
         if (impl_->y_dev) cudaFree(impl_->y_dev);
+        for (void * p : impl_->moe_q) if (p) cudaFree(p);
+        if (impl_->moe_gate_h) cudaFree(impl_->moe_gate_h);
+        if (impl_->moe_up_h) cudaFree(impl_->moe_up_h);
+        if (impl_->moe_down_h) cudaFree(impl_->moe_down_h);
+        if (impl_->moe_x_h) cudaFree(impl_->moe_x_h);
+        if (impl_->moe_gate_out) cudaFree(impl_->moe_gate_out);
+        if (impl_->moe_up_out) cudaFree(impl_->moe_up_out);
+        if (impl_->moe_act_h) cudaFree(impl_->moe_act_h);
+        if (impl_->moe_out) cudaFree(impl_->moe_out);
+        if (impl_->iq_grid) cudaFree(impl_->iq_grid);
+        if (impl_->iq_signs) cudaFree(impl_->iq_signs);
+        if (impl_->iq_mask) cudaFree(impl_->iq_mask);
+        for (void * p : impl_->kv_k) if (p) cudaFree(p);
+        for (void * p : impl_->kv_v) if (p) cudaFree(p);
+        if (impl_->attn_q) cudaFree(impl_->attn_q);
+        if (impl_->attn_out) cudaFree(impl_->attn_out);
         delete impl_;
     }
     if (g_ctx == this) g_ctx = nullptr;
@@ -246,6 +296,149 @@ bool Context::matmul_f16(const void * w, const float * x, float * y, int tokens,
 
 void Context::sync() {
     cudaStreamSynchronize(impl_->stream);
+}
+
+bool Context::moe_ready() const {
+    return impl_ && impl_->moe_max_tokens > 0;
+}
+
+bool Context::kv_init(int layers, int ctx, int kv_dim) {
+    const size_t bytes = size_t(ctx) * kv_dim * sizeof(uint16_t);
+    if (free_bytes() < size_t(layers) * 2 * bytes + 384ull * 1024 * 1024) {
+        return false;
+    }
+    impl_->kv_k.resize(size_t(layers), nullptr);
+    impl_->kv_v.resize(size_t(layers), nullptr);
+    for (int i = 0; i < layers; ++i) {
+        if (cudaMalloc(&impl_->kv_k[size_t(i)], bytes) != cudaSuccess ||
+            cudaMalloc(&impl_->kv_v[size_t(i)], bytes) != cudaSuccess) {
+            return false;
+        }
+    }
+    kv_ctx_ = ctx;
+    kv_ready_ = true;
+    return true;
+}
+
+bool Context::kv_append(int layer, int pos, const uint16_t * k, const uint16_t * v, int kv_dim) {
+    if (!kv_ready_ || pos < 0 || pos >= kv_ctx_) return false;
+    const size_t off = size_t(pos) * kv_dim * sizeof(uint16_t);
+    cudaMemcpyAsync(static_cast<uint8_t *>(impl_->kv_k[size_t(layer)]) + off, k,
+                    size_t(kv_dim) * sizeof(uint16_t), cudaMemcpyHostToDevice, impl_->stream);
+    cudaMemcpyAsync(static_cast<uint8_t *>(impl_->kv_v[size_t(layer)]) + off, v,
+                    size_t(kv_dim) * sizeof(uint16_t), cudaMemcpyHostToDevice, impl_->stream);
+    return true;
+}
+
+bool Context::kv_upload_chunk(int layer, int start, int count, const uint16_t * k,
+                              const uint16_t * v, int kv_dim) {
+    if (!kv_ready_ || start < 0 || start + count > kv_ctx_) return false;
+    const size_t bytes = size_t(count) * kv_dim * sizeof(uint16_t);
+    const size_t off = size_t(start) * kv_dim * sizeof(uint16_t);
+    cudaMemcpyAsync(static_cast<uint8_t *>(impl_->kv_k[size_t(layer)]) + off, k, bytes,
+                    cudaMemcpyHostToDevice, impl_->stream);
+    cudaMemcpyAsync(static_cast<uint8_t *>(impl_->kv_v[size_t(layer)]) + off, v, bytes,
+                    cudaMemcpyHostToDevice, impl_->stream);
+    return true;
+}
+
+bool Context::attention_decode(int layer, const float * q, int n_head, int n_past, int kv_dim,
+                               int head_dim, int q_stride, int group, float scale, float * out) {
+    if (!kv_ready_ || n_past <= 0 || n_past > kv_ctx_) return false;
+    const size_t qb = size_t(n_head) * head_dim * sizeof(float);
+    const size_t ob = qb;
+    if (qb > impl_->attn_q_bytes) {
+        if (impl_->attn_q) cudaFree(impl_->attn_q);
+        impl_->attn_q_bytes = qb;
+        cudaMalloc(&impl_->attn_q, qb);
+    }
+    if (ob > impl_->attn_out_bytes) {
+        if (impl_->attn_out) cudaFree(impl_->attn_out);
+        impl_->attn_out_bytes = ob;
+        cudaMalloc(&impl_->attn_out, ob);
+    }
+    cudaMemcpyAsync(impl_->attn_q, q, qb, cudaMemcpyHostToDevice, impl_->stream);
+    leaf_attention_decode(impl_->kv_k[size_t(layer)], impl_->kv_v[size_t(layer)], static_cast<const float *>(impl_->attn_q),
+                          impl_->attn_out, n_head, n_past, kv_dim, head_dim, q_stride, group, scale,
+                          impl_->stream);
+    download(out, impl_->attn_out, ob);
+    return true;
+}
+
+bool Context::moe_init(int max_tokens, int embd, int ff, std::string & error) {
+    impl_->moe_max_tokens = max_tokens;
+    impl_->moe_embd = embd;
+    impl_->moe_ff = ff;
+    impl_->moe_q_bytes = 2u * 1024u * 1024u;
+    for (int i = 0; i < 3; ++i) {
+        if (cudaMalloc(&impl_->moe_q[i], impl_->moe_q_bytes) != cudaSuccess) {
+            error = "expert staging allocation failed";
+            return false;
+        }
+    }
+    const size_t gate_elems = size_t(ff) * embd;
+    const size_t down_elems = size_t(embd) * ff;
+    const size_t x_bytes = size_t(max_tokens) * embd * sizeof(uint16_t);
+    const size_t act_bytes = size_t(max_tokens) * ff;
+    if (cudaMalloc(&impl_->moe_gate_h, gate_elems * 2) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_up_h, gate_elems * 2) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_down_h, down_elems * 2) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_x_h, x_bytes) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_gate_out, act_bytes * 4) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_up_out, act_bytes * 4) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_act_h, act_bytes * 2) != cudaSuccess ||
+        cudaMalloc(&impl_->moe_out, size_t(max_tokens) * embd * 4) != cudaSuccess) {
+        error = "expert workspace allocation failed";
+        return false;
+    }
+    cudaMalloc(&impl_->iq_grid, sizeof(kIq3xxsGrid));
+    cudaMalloc(&impl_->iq_signs, sizeof(kIq2xsSigns));
+    cudaMalloc(&impl_->iq_mask, sizeof(kIq2xsMask));
+    cudaMemcpy(impl_->iq_grid, kIq3xxsGrid, sizeof(kIq3xxsGrid), cudaMemcpyHostToDevice);
+    cudaMemcpy(impl_->iq_signs, kIq2xsSigns, sizeof(kIq2xsSigns), cudaMemcpyHostToDevice);
+    cudaMemcpy(impl_->iq_mask, kIq2xsMask, sizeof(kIq2xsMask), cudaMemcpyHostToDevice);
+    moe_enabled_ = true;
+    return true;
+}
+
+bool Context::moe_run(int type, const void * gate, const void * up, const void * down,
+                      const float * x, int tokens, float * out) {
+    if (!moe_enabled_ || tokens <= 0 || tokens > impl_->moe_max_tokens) {
+        return false;
+    }
+    const auto tt = format::TensorType(type);
+    const int embd = impl_->moe_embd;
+    const int ff = impl_->moe_ff;
+    const size_t gate_bytes = format::tensor_type_row_bytes(tt, embd) * size_t(ff);
+    const size_t down_bytes = format::tensor_type_row_bytes(tt, ff) * size_t(embd);
+    if (gate_bytes > impl_->moe_q_bytes || down_bytes > impl_->moe_q_bytes) {
+        return false;
+    }
+
+    cudaMemcpyAsync(impl_->moe_q[0], gate, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+    cudaMemcpyAsync(impl_->moe_q[1], up, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+    cudaMemcpyAsync(impl_->moe_q[2], down, down_bytes, cudaMemcpyHostToDevice, impl_->stream);
+
+    leaf_dequant_to_f16(impl_->moe_q[0], impl_->moe_gate_h, int64_t(ff) * embd, type,
+                        impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
+    leaf_dequant_to_f16(impl_->moe_q[1], impl_->moe_up_h, int64_t(ff) * embd, type,
+                        impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
+    leaf_dequant_to_f16(impl_->moe_q[2], impl_->moe_down_h, int64_t(embd) * ff, type,
+                        impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
+
+    static thread_local std::vector<uint16_t> xh;
+    xh.resize(size_t(tokens) * embd);
+    for (size_t i = 0; i < xh.size(); ++i) xh[i] = quant::float_to_half(x[i]);
+    cudaMemcpyAsync(impl_->moe_x_h, xh.data(), xh.size() * 2, cudaMemcpyHostToDevice, impl_->stream);
+
+    if (!gemm_f16(impl_->moe_gate_h, impl_->moe_x_h, impl_->moe_gate_out, ff, tokens, embd, true)) return false;
+    if (!gemm_f16(impl_->moe_up_h, impl_->moe_x_h, impl_->moe_up_out, ff, tokens, embd, true)) return false;
+    leaf_swiglu_f32_to_f16(static_cast<const float *>(impl_->moe_gate_out),
+                           static_cast<const float *>(impl_->moe_up_out), impl_->moe_act_h,
+                           tokens * ff, impl_->stream);
+    if (!gemm_f16(impl_->moe_down_h, impl_->moe_act_h, impl_->moe_out, embd, tokens, ff, true)) return false;
+    download(out, impl_->moe_out, size_t(tokens) * embd * sizeof(float));
+    return true;
 }
 
 double Context::gemv_ms() const { return impl_->gemv_ms; }
