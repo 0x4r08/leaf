@@ -20,4 +20,13 @@ float dot_row(TensorType type, const void * src, const float * x, int64_t n);
 // Quantize fp32 activations to the 32-value q8_0 block layout.
 void quantize_q8_0(const float * x, int8_t * dst, int64_t n, float * scales);
 
+// Quantize activations the way the weight type expects, then decode them back
+// to fp32 so a dequantized row dot sees the same values an integer kernel would.
+void quantize_activation(TensorType weight_type, const float * x, float * out, int64_t n);
+
+// Integer activation path: quantize once per matmul, then dot each weight row.
+size_t activation_bytes(TensorType weight_type, int64_t n);
+void quantize_activation_blocks(TensorType weight_type, const float * x, void * out, int64_t n);
+float dot_quant(TensorType weight_type, const void * weight_row, const void * act, int64_t n);
+
 }  // namespace leaf::quant

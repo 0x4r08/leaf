@@ -105,23 +105,29 @@ float half_to_float(uint16_t h) {
 }
 
 uint16_t float_to_half(float f) {
-    uint32_t x;
-    std::memcpy(&x, &f, 4);
-    const uint32_t sign = (x >> 16) & 0x8000;
-    const int32_t exp = int32_t((x >> 23) & 0xFF) - 127;
-    uint32_t mant = x & 0x7FFFFF;
-    if (exp > 15) {
-        return uint16_t(sign | 0x7C00);
+    const float scale_to_inf = 0x1.0p+112f;
+    const float scale_to_zero = 0x1.0p-110f;
+    const float base = (std::fabs(f) * scale_to_inf) * scale_to_zero;
+
+    uint32_t w;
+    std::memcpy(&w, &f, 4);
+    const uint32_t shl1_w = w + w;
+    const uint32_t sign = w & 0x80000000u;
+    uint32_t bias = shl1_w & 0xFF000000u;
+    if (bias < 0x71000000u) {
+        bias = 0x71000000u;
     }
-    if (exp < -24) {
-        return uint16_t(sign);
-    }
-    if (exp < -14) {
-        const uint32_t shift = uint32_t(-exp - 14);
-        mant = (mant | 0x800000) >> (shift + 13);
-        return uint16_t(sign | mant);
-    }
-    return uint16_t(sign | (uint32_t(exp + 15) << 10) | (mant >> 13));
+
+    const uint32_t base_bits = (bias >> 1) + 0x07800000u;
+    float basef;
+    std::memcpy(&basef, &base_bits, 4);
+    basef += base;
+    uint32_t bits;
+    std::memcpy(&bits, &basef, 4);
+    const uint32_t exp_bits = (bits >> 13) & 0x00007C00u;
+    const uint32_t mantissa_bits = bits & 0x00000FFFu;
+    const uint32_t nonsign = exp_bits + mantissa_bits;
+    return uint16_t((sign >> 16) | (shl1_w > 0xFF000000u ? 0x7E00u : nonsign));
 }
 
 void dequantize_row(TensorType type, const void * src, float * dst, int64_t n) {
@@ -323,6 +329,82 @@ float dot_row(TensorType type, const void * src, const float * x, int64_t n) {
         i += m;
     }
     return sum;
+}
+
+namespace {
+
+inline int nearest_int(float v) {
+    // Same round-to-nearest-even bit trick used by the reference quantizer.
+    const float magic = 12582912.0f;
+    float t = v + magic;
+    int i;
+    std::memcpy(&i, &t, sizeof(int));
+    return (i & 0x007FFFFF) - 0x00400000;
+}
+
+void quantize_q8_k_roundtrip(const float * x, float * out, int64_t n) {
+    for (int64_t b = 0; b < n / 256; ++b) {
+        const float * src = x + b * 256;
+        float max = 0.0f;
+        float amax = 0.0f;
+        for (int j = 0; j < 256; ++j) {
+            const float ax = std::fabs(src[j]);
+            if (ax > amax) {
+                amax = ax;
+                max = src[j];
+            }
+        }
+        if (amax == 0.0f) {
+            std::memset(out + b * 256, 0, 256 * sizeof(float));
+            continue;
+        }
+        const float iscale = -127.0f / max;
+        const float d = 1.0f / iscale;
+        for (int j = 0; j < 256; ++j) {
+            int v = nearest_int(iscale * src[j]);
+            v = std::min(127, v);
+            out[b * 256 + j] = float(v) * d;
+        }
+    }
+}
+
+void quantize_q8_0_roundtrip(const float * x, float * out, int64_t n) {
+    for (int64_t b = 0; b < n / 32; ++b) {
+        const float * src = x + b * 32;
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) {
+            amax = std::max(amax, std::fabs(src[j]));
+        }
+        const float d = amax / 127.0f;
+        const float id = d != 0.0f ? 1.0f / d : 0.0f;
+        const float dh = half_to_float(float_to_half(d));
+        for (int j = 0; j < 32; ++j) {
+            out[b * 32 + j] = std::round(src[j] * id) * dh;
+        }
+    }
+}
+
+}  // namespace
+
+void quantize_activation(TensorType weight_type, const float * x, float * out, int64_t n) {
+    switch (weight_type) {
+        case TensorType::F32:
+        case TensorType::F16:
+        case TensorType::BF16:
+            std::memcpy(out, x, size_t(n) * sizeof(float));
+            return;
+        case TensorType::Q4_0:
+        case TensorType::Q4_1:
+        case TensorType::Q5_0:
+        case TensorType::Q5_1:
+        case TensorType::Q8_0:
+        case TensorType::Q8_1:
+            quantize_q8_0_roundtrip(x, out, n);
+            return;
+        default:
+            quantize_q8_k_roundtrip(x, out, n);
+            return;
+    }
 }
 
 void quantize_q8_0(const float * x, int8_t * dst, int64_t n, float * scales) {

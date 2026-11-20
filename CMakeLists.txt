@@ -20,11 +20,18 @@ add_compile_options(-O3 -fno-math-errno -fno-trapping-math)
 
 add_library(leaf_core STATIC
     src/os/oom.cpp
+    src/os/sched.cpp
     src/format/gguf.cpp
     src/format/model.cpp
     src/format/unicode.cpp
     src/format/vocab.cpp
+    src/quant/dot.cpp
     src/quant/quant.cpp
+    src/engine/engine.cpp
+    src/engine/layer_attn.cpp
+    src/engine/layer_gdn.cpp
+    src/engine/layer_moe.cpp
+    src/engine/ops.cpp
 )
 
 target_include_directories(leaf_core PUBLIC src)
