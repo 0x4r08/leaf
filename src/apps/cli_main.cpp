@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -39,11 +41,46 @@ void usage() {
         "  -c, --ctx N            context size (default 4096)\n"
         "  -t, --threads N        worker threads (default: all cores)\n"
         "      --temp T           sampling temperature (0 = greedy)\n"
-        "      --top-k K          top-k filter\n"
-        "      --top-p P          nucleus threshold\n"
+        "      --top-k K          top-k filter (default 1)\n"
+        "      --top-p P          nucleus threshold (default 0.95)\n"
         "      --tokenize         print prompt token ids and exit\n"
         "      --info             print model profile and exit\n"
         "      --logits           print top logits for the prompt and exit\n");
+}
+
+int32_t sample(const std::vector<float> & logits, float temperature, int top_k, float top_p,
+               std::mt19937 & rng) {
+    if (temperature <= 0.0f) {
+        return int32_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
+    }
+    const int k = std::max(1, std::min<int>(top_k, int(logits.size())));
+    std::vector<int32_t> order(logits.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = int32_t(i);
+    std::partial_sort(order.begin(), order.begin() + k, order.end(),
+                      [&](int32_t a, int32_t b) { return logits[size_t(a)] > logits[size_t(b)]; });
+    std::vector<float> probs;
+    probs.resize(size_t(k));
+    const float mx = logits[size_t(order[0])];
+    float sum = 0.0f;
+    for (int i = 0; i < k; ++i) {
+        probs[size_t(i)] = std::exp((logits[size_t(order[size_t(i)])] - mx) / temperature);
+        sum += probs[size_t(i)];
+    }
+    for (float & p : probs) p /= sum;
+    if (top_p < 1.0f) {
+        float acc = 0.0f;
+        int cut = k;
+        for (int i = 0; i < k; ++i) {
+            acc += probs[size_t(i)];
+            if (acc >= top_p) { cut = i + 1; break; }
+        }
+        probs.resize(size_t(cut));
+        float s = 0.0f;
+        for (float p : probs) s += p;
+        for (float & p : probs) p /= s;
+    }
+    std::discrete_distribution<int> dist(probs.begin(), probs.end());
+    return order[size_t(dist(rng))];
 }
 
 }  // namespace
@@ -161,9 +198,10 @@ int main(int argc, char ** argv) {
 
     std::vector<int32_t> generated;
     const int32_t eos = model->vocab().eos_id();
+    std::mt19937 rng(12345);
     for (int i = 0; i < args.n_predict; ++i) {
         eng->eval(last, pos++);
-        const int32_t next = eng->argmax();
+        const int32_t next = sample(eng->logits(), args.temperature, args.top_k, args.top_p, rng);
         if (next == eos) {
             break;
         }
