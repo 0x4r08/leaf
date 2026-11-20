@@ -1,5 +1,6 @@
 #include "engine/ops.h"
 #include "engine/state.h"
+#include "os/hw.h"
 #include "quant/quant.h"
 
 #include <algorithm>
@@ -106,14 +107,17 @@ void batch_attention(EngineState & st, const format::Layer & layer, int layer_in
         scores.resize(size_t(len));
         const float * q = b.qg.data() + t * hp.attn_q_dim() + int64_t(h) * head_dim * 2;
         const float * gate = q + head_dim;
+        const bool fast = os::cpu_features().f16c && os::cpu_features().avx2;
         const uint16_t * kbase = cache.k.data() + int64_t(kvh) * head_dim;
         for (int u = 0; u < len; ++u) {
             const uint16_t * k = kbase + int64_t(u) * kv_dim;
-            float s = 0.0f;
-            for (int d = 0; d < head_dim; ++d) {
-                s += q[d] * quant::half_to_float(k[d]);
+            if (fast) {
+                scores[size_t(u)] = quant::dot_half_f32_fast(k, q, head_dim) * scale;
+            } else {
+                float s = 0.0f;
+                for (int d = 0; d < head_dim; ++d) s += q[d] * quant::half_to_float(k[d]);
+                scores[size_t(u)] = s * scale;
             }
-            scores[size_t(u)] = s * scale;
         }
         float mx = -INFINITY;
         for (int u = 0; u < len; ++u) mx = std::max(mx, scores[size_t(u)]);
@@ -129,8 +133,10 @@ void batch_attention(EngineState & st, const format::Layer & layer, int layer_in
         for (int u = 0; u < len; ++u) {
             const float p = scores[size_t(u)] * inv;
             const uint16_t * v = vbase + int64_t(u) * kv_dim;
-            for (int d = 0; d < head_dim; ++d) {
-                out[d] += p * quant::half_to_float(v[d]);
+            if (fast) {
+                quant::axpy_half_f32_fast(out, v, p, head_dim);
+            } else {
+                for (int d = 0; d < head_dim; ++d) out[d] += p * quant::half_to_float(v[d]);
             }
         }
         for (int d = 0; d < head_dim; ++d) {
@@ -244,7 +250,7 @@ void batch_gdn(EngineState & st, const format::Layer & layer, int layer_index, B
     matmul(st.pool, layer.ssm_out, b.gdn_y.data(), T, b.proj.data(), hp.n_embd, value_dim);
 }
 
-void batch_moe(EngineState & st, const format::Layer & layer, Batch & b) {
+void batch_moe(EngineState & st, const format::Layer & layer, int layer_index, Batch & b) {
     const format::Hparams & hp = st.model->hparams();
     const int embd = hp.n_embd;
     const int n_expert = hp.n_expert;
@@ -307,6 +313,11 @@ void batch_moe(EngineState & st, const format::Layer & layer, Batch & b) {
         }
     }
 
+    const size_t gate_row_bytes = format::tensor_type_row_bytes(layer.gate_exps.type, embd);
+    const size_t down_row_bytes = format::tensor_type_row_bytes(layer.down_exps.type, hp.n_ff_exp);
+    const size_t gate_expert_bytes = size_t(hp.n_ff_exp) * gate_row_bytes;
+    const size_t down_expert_bytes = size_t(embd) * down_row_bytes;
+
     for (int e = 0; e < n_expert; ++e) {
         const auto & rows = members[size_t(e)];
         const int64_t ne = int64_t(rows.size());
@@ -319,12 +330,31 @@ void batch_moe(EngineState & st, const format::Layer & layer, Batch & b) {
             std::memcpy(b.gather.data() + i * embd, b.norm.data() + int64_t(rows[size_t(i)]) * embd,
                         size_t(embd) * sizeof(float));
         }
-        matmul(st.pool, layer.gate_exps, b.gather.data(), ne, b.egate.data(), hp.n_ff_exp, embd, int64_t(e) * hp.n_ff_exp);
-        matmul(st.pool, layer.up_exps, b.gather.data(), ne, b.eup.data(), hp.n_ff_exp, embd, int64_t(e) * hp.n_ff_exp);
+
+        TensorRef gate_ref = layer.gate_exps;
+        TensorRef up_ref = layer.up_exps;
+        TensorRef down_ref = layer.down_exps;
+        int64_t row_off_gate = int64_t(e) * hp.n_ff_exp;
+        int64_t row_off_down = int64_t(e) * embd;
+        if (st.experts.enabled()) {
+            const uint8_t * gsrc = layer.gate_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+            const uint8_t * usrc = layer.up_exps.data + int64_t(e) * int64_t(gate_expert_bytes);
+            const uint8_t * dsrc = layer.down_exps.data + int64_t(e) * int64_t(down_expert_bytes);
+            const auto entry = st.experts.get(layer_index, e, gsrc, gate_expert_bytes,
+                                              usrc, gate_expert_bytes, dsrc, down_expert_bytes);
+            gate_ref.data = entry.gate;
+            up_ref.data = entry.up;
+            down_ref.data = entry.down;
+            row_off_gate = 0;
+            row_off_down = 0;
+        }
+
+        matmul(st.pool, gate_ref, b.gather.data(), ne, b.egate.data(), hp.n_ff_exp, embd, row_off_gate);
+        matmul(st.pool, up_ref, b.gather.data(), ne, b.eup.data(), hp.n_ff_exp, embd, row_off_gate);
         for (int64_t i = 0; i < ne * hp.n_ff_exp; ++i) {
             b.egate[size_t(i)] = silu(b.egate[size_t(i)]) * b.eup[size_t(i)];
         }
-        matmul(st.pool, layer.down_exps, b.egate.data(), ne, b.edown.data(), embd, hp.n_ff_exp, int64_t(e) * embd);
+        matmul(st.pool, down_ref, b.egate.data(), ne, b.edown.data(), embd, hp.n_ff_exp, row_off_down);
         for (int64_t i = 0; i < ne; ++i) {
             const int32_t t = rows[size_t(i)];
             const float p = probs[size_t(e)][size_t(i)];
@@ -386,7 +416,7 @@ void prefill_trunk(EngineState & st, const int32_t * tokens, int count, float * 
 
         normalize_rows(b, hp, layer.post_attn_norm);
         std::fill(b.moe.begin(), b.moe.end(), 0.0f);
-        batch_moe(st, layer, b);
+        batch_moe(st, layer, li, b);
         for (int64_t i = 0; i < T * hp.n_embd; ++i) b.x[size_t(i)] += b.moe[size_t(i)];
     }
 

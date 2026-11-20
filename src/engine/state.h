@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "format/model.h"
+#include "memory/expert_cache.h"
 #include "os/sched.h"
 
 namespace leaf::engine {
@@ -17,6 +18,7 @@ struct Config {
     int vram_limit_mb = 0;
     int ram_limit_mb = 0;
     std::string kv_type = "f16";
+    int expert_cache_mb = 0;
     bool trace = false;
 };
 
@@ -69,6 +71,7 @@ struct EngineState {
     std::vector<GdnState> gdn;
     std::vector<int> attn_index;
     std::vector<int> gdn_index;
+    memory::ExpertCache experts;
     int pos = 0;
 
     EngineState(const format::Model * m, const Config & c) : model(m), cfg(c), pool(c.threads) {}

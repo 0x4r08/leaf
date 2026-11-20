@@ -11,6 +11,12 @@ using format::TensorType;
 float half_to_float(uint16_t h);
 uint16_t float_to_half(float f);
 
+// Half-precision KV helpers. The fast variants are compiled with F16C and are
+// only selected after a runtime CPU check.
+bool fast_half_enabled();
+float dot_half_f32_fast(const uint16_t * a, const float * b, int64_t n);
+void axpy_half_f32_fast(float * out, const uint16_t * v, float scale, int64_t n);
+
 // Decode one row of quantized values into contiguous fp32.
 void dequantize_row(TensorType type, const void * src, float * dst, int64_t n);
 

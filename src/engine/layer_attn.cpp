@@ -1,5 +1,6 @@
 #include "engine/ops.h"
 #include "engine/state.h"
+#include "os/hw.h"
 #include "quant/quant.h"
 
 #include <algorithm>
@@ -56,14 +57,17 @@ void layer_attention(EngineState & st, const format::Layer & layer, int layer_in
         const float * q = ws.qg.data() + h * head_dim * 2;
         const float * gate = q + head_dim;
 
+        const bool fast = os::cpu_features().f16c && os::cpu_features().avx2;
         const uint16_t * kbase = cache.k.data() + int64_t(kvh) * head_dim;
         for (int t = 0; t < n_past; ++t) {
             const uint16_t * k = kbase + int64_t(t) * kv_dim;
-            float s = 0.0f;
-            for (int d = 0; d < head_dim; ++d) {
-                s += q[d] * quant::half_to_float(k[d]);
+            if (fast) {
+                scores[size_t(t)] = quant::dot_half_f32_fast(k, q, head_dim) * scale;
+            } else {
+                float s = 0.0f;
+                for (int d = 0; d < head_dim; ++d) s += q[d] * quant::half_to_float(k[d]);
+                scores[size_t(t)] = s * scale;
             }
-            scores[size_t(t)] = s * scale;
         }
 
         float mx = -INFINITY;
@@ -82,8 +86,10 @@ void layer_attention(EngineState & st, const format::Layer & layer, int layer_in
             const float p = scores[size_t(t)] * inv;
             if (p == 0.0f) continue;
             const uint16_t * v = vbase + int64_t(t) * kv_dim;
-            for (int d = 0; d < head_dim; ++d) {
-                out[d] += p * quant::half_to_float(v[d]);
+            if (fast) {
+                quant::axpy_half_f32_fast(out, v, p, head_dim);
+            } else {
+                for (int d = 0; d < head_dim; ++d) out[d] += p * quant::half_to_float(v[d]);
             }
         }
         for (int d = 0; d < head_dim; ++d) {

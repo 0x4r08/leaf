@@ -117,6 +117,20 @@ std::unique_ptr<Engine> Engine::create(const format::Model & model, const Config
 
     engine->impl_->logits.assign(size_t(hp.n_vocab), 0.0f);
     engine->impl_->normbuf.assign(size_t(embd), 0.0f);
+
+    if (config.expert_cache_mb > 0) {
+        size_t gate_max = 0, up_max = 0, down_max = 0;
+        for (const format::Layer & l : model.layers()) {
+            gate_max = std::max(gate_max, size_t(l.gate_exps.info->byte_size() / hp.n_expert));
+            up_max = std::max(up_max, size_t(l.up_exps.info->byte_size() / hp.n_expert));
+            down_max = std::max(down_max, size_t(l.down_exps.info->byte_size() / hp.n_expert));
+        }
+        std::string cache_error;
+        if (!st.experts.init(size_t(config.expert_cache_mb) * 1024 * 1024, gate_max, up_max,
+                             down_max, cache_error)) {
+            std::fprintf(stderr, "expert cache disabled: %s\n", cache_error.c_str());
+        }
+    }
     return engine;
 }
 

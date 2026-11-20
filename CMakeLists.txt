@@ -19,6 +19,7 @@ endif()
 add_compile_options(-O3 -fno-math-errno -fno-trapping-math)
 
 add_library(leaf_core STATIC
+    src/os/hw.cpp
     src/os/oom.cpp
     src/os/sched.cpp
     src/format/gguf.cpp
@@ -26,7 +27,9 @@ add_library(leaf_core STATIC
     src/format/unicode.cpp
     src/format/vocab.cpp
     src/quant/dot.cpp
+    src/quant/f16c.cpp
     src/quant/quant.cpp
+    src/memory/expert_cache.cpp
     src/engine/engine.cpp
     src/engine/layer_attn.cpp
     src/engine/layer_gdn.cpp
@@ -34,6 +37,8 @@ add_library(leaf_core STATIC
     src/engine/ops.cpp
     src/engine/prefill.cpp
 )
+
+set_source_files_properties(src/quant/f16c.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mf16c;-mfma;-ffp-contract=off")
 
 target_include_directories(leaf_core PUBLIC src)
 target_link_libraries(leaf_core PUBLIC pthread)

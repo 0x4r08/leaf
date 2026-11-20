@@ -27,6 +27,7 @@ struct Args {
     bool info = false;
     bool logits = false;
     bool trace = false;
+    int expert_cache_mb = 0;
     bool display_prompt = true;
 };
 
@@ -72,6 +73,8 @@ int main(int argc, char ** argv) {
         else if (a == "--info") args.info = true;
         else if (a == "--logits") args.logits = true;
         else if (a == "--trace") args.trace = true;
+        else if (a == "--expert-cache-mb") args.expert_cache_mb = std::atoi(next().c_str());
+        else if (a == "--no-expert-cache") args.expert_cache_mb = 0;
         else if (a == "--no-display-prompt") args.display_prompt = false;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else {
@@ -114,6 +117,7 @@ int main(int argc, char ** argv) {
     cfg.ctx = args.ctx;
     cfg.threads = args.threads > 0 ? args.threads : os::default_thread_count();
     cfg.trace = args.trace;
+    cfg.expert_cache_mb = args.expert_cache_mb;
     auto eng = engine::Engine::create(*model, cfg, error);
     if (!eng) {
         std::fprintf(stderr, "engine error: %s\n", error.c_str());

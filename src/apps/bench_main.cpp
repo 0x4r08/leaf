@@ -20,6 +20,7 @@ struct Args {
     int threads = 0;
     int prompt_tokens = 512;
     int gen_tokens = 16;
+    int expert_cache_mb = 0;
     std::string json;
 };
 
@@ -64,6 +65,8 @@ int main(int argc, char ** argv) {
         else if (a == "--prompt-tokens") args.prompt_tokens = std::atoi(next().c_str());
         else if (a == "--gen-tokens") args.gen_tokens = std::atoi(next().c_str());
         else if (a == "--json") args.json = next();
+        else if (a == "--expert-cache-mb") args.expert_cache_mb = std::atoi(next().c_str());
+        else if (a == "--no-expert-cache") args.expert_cache_mb = 0;
         else if (a == "--ssd-stream" || a == "--no-ssd-stream") { /* mmap path only */ }
         else if (a == "-h" || a == "--help") {
             std::printf("usage: leaf-bench -m MODEL [--ctx N] [--prompt-tokens N] [--gen-tokens N]\n");
@@ -89,6 +92,7 @@ int main(int argc, char ** argv) {
     engine::Config cfg;
     cfg.ctx = args.ctx;
     cfg.threads = args.threads > 0 ? args.threads : os::default_thread_count();
+    cfg.expert_cache_mb = args.expert_cache_mb;
     auto eng = engine::Engine::create(*model, cfg, error);
     if (!eng) {
         std::fprintf(stderr, "%s\n", error.c_str());
@@ -139,8 +143,13 @@ int main(int argc, char ** argv) {
                 cfg.threads, args.ctx, args.prompt_tokens, int(generated.size()));
     std::printf("prefill_tok_s=%.3f ttft_ms=%.1f decode_tok_s=%.3f\n",
                 prefill_rate, ttft_ms, decode_rate);
-    std::printf("kv_bytes=%llu rss_mb=%.1f peak_rss_mb=%.1f\n",
-                (unsigned long long)kv_bytes, rss_kb / 1024.0, hwm_kb / 1024.0);
+    const auto & cache = eng->state().experts;
+    const double hit_rate = cache.hits() + cache.misses() > 0
+                                ? double(cache.hits()) / double(cache.hits() + cache.misses())
+                                : 0.0;
+    std::printf("kv_bytes=%llu rss_mb=%.1f peak_rss_mb=%.1f expert_cache_mb=%.1f hit_rate=%.3f\n",
+                (unsigned long long)kv_bytes, rss_kb / 1024.0, hwm_kb / 1024.0,
+                cache.bytes() / (1024.0 * 1024.0), hit_rate);
 
     if (!args.json.empty()) {
         std::FILE * f = std::fopen(args.json.c_str(), "w");
