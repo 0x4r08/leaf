@@ -41,6 +41,9 @@ target_link_libraries(leaf_core PUBLIC pthread)
 add_executable(leaf src/apps/cli_main.cpp)
 target_link_libraries(leaf PRIVATE leaf_core)
 
+add_executable(leaf-bench src/apps/bench_main.cpp)
+target_link_libraries(leaf-bench PRIVATE leaf_core)
+
 if(LEAF_SERVER)
     add_executable(leaf-server src/apps/server_main.cpp)
     target_link_libraries(leaf-server PRIVATE leaf_core)
