@@ -2,6 +2,10 @@
 #include "format/model.h"
 #include "os/oom.h"
 
+#if defined(LEAF_CUDA)
+#include "cuda/cuda_ctx.h"
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -23,6 +27,7 @@ struct Args {
     int expert_cache_mb = 0;
     bool gpu = true;
     int gpu_decode = -1;
+    int vram_expert_cache_mb = 0;
     bool gpu_attn = false;
     std::string json;
 };
@@ -74,6 +79,7 @@ int main(int argc, char ** argv) {
         else if (a == "--gpu") args.gpu = true;
         else if (a == "--gpu-decode") args.gpu_decode = 1;
         else if (a == "--gpu-attn") args.gpu_attn = true;
+        else if (a == "--vram-expert-cache-mb") args.vram_expert_cache_mb = std::atoi(next().c_str());
         else if (a == "--ssd-stream" || a == "--no-ssd-stream") { /* mmap path only */ }
         else if (a == "-h" || a == "--help") {
             std::printf("usage: leaf-bench -m MODEL [--ctx N] [--prompt-tokens N] [--gen-tokens N]\n");
@@ -103,6 +109,7 @@ int main(int argc, char ** argv) {
     cfg.gpu = args.gpu;
     cfg.gpu_decode = args.gpu_decode;
     cfg.gpu_attn = args.gpu_attn;
+    cfg.vram_expert_cache_mb = args.vram_expert_cache_mb;
     auto eng = engine::Engine::create(*model, cfg, error);
     if (!eng) {
         std::fprintf(stderr, "%s\n", error.c_str());
@@ -157,9 +164,17 @@ int main(int argc, char ** argv) {
     const double hit_rate = cache.hits() + cache.misses() > 0
                                 ? double(cache.hits()) / double(cache.hits() + cache.misses())
                                 : 0.0;
-    std::printf("kv_bytes=%llu rss_mb=%.1f peak_rss_mb=%.1f expert_cache_mb=%.1f hit_rate=%.3f\n",
+    double vram_cache_hit = 0.0;
+#if defined(LEAF_CUDA)
+    if (cuda::gpu_context()) {
+        const size_t h = cuda::gpu_context()->ecache_hits();
+        const size_t m = cuda::gpu_context()->ecache_misses();
+        vram_cache_hit = h + m > 0 ? double(h) / double(h + m) : 0.0;
+    }
+#endif
+    std::printf("kv_bytes=%llu rss_mb=%.1f peak_rss_mb=%.1f expert_cache_mb=%.1f hit_rate=%.3f vram_cache_hit=%.3f\n",
                 (unsigned long long)kv_bytes, rss_kb / 1024.0, hwm_kb / 1024.0,
-                cache.bytes() / (1024.0 * 1024.0), hit_rate);
+                cache.bytes() / (1024.0 * 1024.0), hit_rate, vram_cache_hit);
 
     if (!args.json.empty()) {
         std::FILE * f = std::fopen(args.json.c_str(), "w");

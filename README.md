@@ -83,6 +83,6 @@ CUDA FP16 expert streaming, optional GPU decode attention and a bounded LFU
 host expert cache. `BENCHMARK.md` lists every measured row.
 
 Flags: `--no-gpu` (portable integer path), `--gpu-decode` (FP16 decode GEMV),
-`--gpu-attn` (GPU KV mirror and decode attention), `--expert-cache-mb N`.
+`--gpu-attn` (GPU KV mirror and decode attention), `--expert-cache-mb N`, `--vram-expert-cache-mb N`, `--gpu-attn`.
 The default keeps the verified greedy stream; the opt-in GPU decode paths are
 faster on some shapes and are measured per shape.

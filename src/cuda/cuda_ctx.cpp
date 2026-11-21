@@ -62,6 +62,18 @@ struct Context::Impl {
     void * iq_signs = nullptr;
     void * iq_mask = nullptr;
 
+    struct ECacheSlot {
+        bool used = false;
+        int key = -1;
+        uint32_t freq = 0;
+        size_t off[3] = {0, 0, 0};
+    };
+    void * ecache_pool = nullptr;
+    size_t ecache_slot_bytes = 0;
+    std::vector<ECacheSlot> ecache;
+    size_t ecache_hits = 0;
+    size_t ecache_misses = 0;
+
     std::vector<void *> kv_k;
     std::vector<void *> kv_v;
     void * attn_q = nullptr;
@@ -93,6 +105,7 @@ Context::~Context() {
         if (impl_->iq_grid) cudaFree(impl_->iq_grid);
         if (impl_->iq_signs) cudaFree(impl_->iq_signs);
         if (impl_->iq_mask) cudaFree(impl_->iq_mask);
+        if (impl_->ecache_pool) cudaFree(impl_->ecache_pool);
         for (void * p : impl_->kv_k) if (p) cudaFree(p);
         for (void * p : impl_->kv_v) if (p) cudaFree(p);
         if (impl_->attn_q) cudaFree(impl_->attn_q);
@@ -302,6 +315,26 @@ bool Context::moe_ready() const {
     return impl_ && impl_->moe_max_tokens > 0;
 }
 
+bool Context::ecache_init(size_t bytes, size_t slot_bytes) {
+    if (bytes < slot_bytes || slot_bytes == 0) return false;
+    size_t slots = bytes / slot_bytes;
+    slots = std::max<size_t>(1, std::min<size_t>(slots, 4096));
+    if (free_bytes() < slots * slot_bytes + 256ull * 1024 * 1024) {
+        return false;
+    }
+    if (cudaMalloc(&impl_->ecache_pool, slots * slot_bytes) != cudaSuccess) {
+        impl_->ecache_pool = nullptr;
+        return false;
+    }
+    impl_->ecache_slot_bytes = slot_bytes;
+    impl_->ecache.assign(slots, {});
+    return true;
+}
+
+size_t Context::ecache_hits() const { return impl_->ecache_hits; }
+size_t Context::ecache_misses() const { return impl_->ecache_misses; }
+size_t Context::ecache_bytes() const { return impl_->ecache.size() * impl_->ecache_slot_bytes; }
+
 bool Context::kv_init(int layers, int ctx, int kv_dim) {
     const size_t bytes = size_t(ctx) * kv_dim * sizeof(uint16_t);
     if (free_bytes() < size_t(layers) * 2 * bytes + 384ull * 1024 * 1024) {
@@ -401,8 +434,8 @@ bool Context::moe_init(int max_tokens, int embd, int ff, std::string & error) {
     return true;
 }
 
-bool Context::moe_run(int type, const void * gate, const void * up, const void * down,
-                      const float * x, int tokens, float * out) {
+bool Context::moe_run(int type, int layer, int expert, const void * gate, const void * up,
+                      const void * down, const float * x, int tokens, float * out) {
     if (!moe_enabled_ || tokens <= 0 || tokens > impl_->moe_max_tokens) {
         return false;
     }
@@ -411,19 +444,69 @@ bool Context::moe_run(int type, const void * gate, const void * up, const void *
     const int ff = impl_->moe_ff;
     const size_t gate_bytes = format::tensor_type_row_bytes(tt, embd) * size_t(ff);
     const size_t down_bytes = format::tensor_type_row_bytes(tt, ff) * size_t(embd);
-    if (gate_bytes > impl_->moe_q_bytes || down_bytes > impl_->moe_q_bytes) {
+    if (impl_->ecache.empty() && (gate_bytes > impl_->moe_q_bytes || down_bytes > impl_->moe_q_bytes)) {
+        return false;
+    }
+    if (!impl_->ecache.empty() && impl_->ecache_slot_bytes < gate_bytes * 2 + down_bytes) {
         return false;
     }
 
-    cudaMemcpyAsync(impl_->moe_q[0], gate, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
-    cudaMemcpyAsync(impl_->moe_q[1], up, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
-    cudaMemcpyAsync(impl_->moe_q[2], down, down_bytes, cudaMemcpyHostToDevice, impl_->stream);
+    const void * qptr[3] = {nullptr, nullptr, nullptr};
+    const int key = layer * 4096 + expert;
+    bool cached = false;
+    if (!impl_->ecache.empty()) {
+        for (size_t i = 0; i < impl_->ecache.size(); ++i) {
+            auto & s = impl_->ecache[i];
+            if (s.used && s.key == key) {
+                s.freq++;
+                cached = true;
+                ++impl_->ecache_hits;
+                const uint8_t * base = static_cast<const uint8_t *>(impl_->ecache_pool) + i * impl_->ecache_slot_bytes;
+                qptr[0] = base + s.off[0];
+                qptr[1] = base + s.off[1];
+                qptr[2] = base + s.off[2];
+                break;
+            }
+        }
+    }
+    if (!cached) {
+        ++impl_->ecache_misses;
+        if (!impl_->ecache.empty()) {
+            size_t victim = 0;
+            uint32_t best = 0xFFFFFFFFu;
+            for (size_t i = 0; i < impl_->ecache.size(); ++i) {
+                if (!impl_->ecache[i].used) { victim = i; best = 0; break; }
+                if (impl_->ecache[i].freq < best) { best = impl_->ecache[i].freq; victim = i; }
+            }
+            auto & s = impl_->ecache[victim];
+            s.used = true;
+            s.key = key;
+            s.freq = 1;
+            s.off[0] = 0;
+            s.off[1] = gate_bytes;
+            s.off[2] = gate_bytes * 2;
+            uint8_t * base = static_cast<uint8_t *>(impl_->ecache_pool) + victim * impl_->ecache_slot_bytes;
+            cudaMemcpyAsync(base + s.off[0], gate, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            cudaMemcpyAsync(base + s.off[1], up, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            cudaMemcpyAsync(base + s.off[2], down, down_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            qptr[0] = base + s.off[0];
+            qptr[1] = base + s.off[1];
+            qptr[2] = base + s.off[2];
+        } else {
+            cudaMemcpyAsync(impl_->moe_q[0], gate, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            cudaMemcpyAsync(impl_->moe_q[1], up, gate_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            cudaMemcpyAsync(impl_->moe_q[2], down, down_bytes, cudaMemcpyHostToDevice, impl_->stream);
+            qptr[0] = impl_->moe_q[0];
+            qptr[1] = impl_->moe_q[1];
+            qptr[2] = impl_->moe_q[2];
+        }
+    }
 
-    leaf_dequant_to_f16(impl_->moe_q[0], impl_->moe_gate_h, int64_t(ff) * embd, type,
+    leaf_dequant_to_f16(qptr[0], impl_->moe_gate_h, int64_t(ff) * embd, type,
                         impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
-    leaf_dequant_to_f16(impl_->moe_q[1], impl_->moe_up_h, int64_t(ff) * embd, type,
+    leaf_dequant_to_f16(qptr[1], impl_->moe_up_h, int64_t(ff) * embd, type,
                         impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
-    leaf_dequant_to_f16(impl_->moe_q[2], impl_->moe_down_h, int64_t(embd) * ff, type,
+    leaf_dequant_to_f16(qptr[2], impl_->moe_down_h, int64_t(embd) * ff, type,
                         impl_->iq_grid, impl_->iq_signs, impl_->iq_mask, impl_->stream);
 
     static thread_local std::vector<uint16_t> xh;

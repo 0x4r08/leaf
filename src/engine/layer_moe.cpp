@@ -100,7 +100,7 @@ void layer_moe(EngineState & st, const format::Layer & layer, int layer_index,
 
 #if defined(LEAF_CUDA)
         if (cuda::gpu_context() && cuda::gpu_context()->moe_ready()) {
-            if (cuda::gpu_context()->moe_run(int(layer.gate_exps.type), gsrc, usrc, dsrc,
+            if (cuda::gpu_context()->moe_run(int(layer.gate_exps.type), layer_index, e, gsrc, usrc, dsrc,
                                              input, 1, ws.expert_out.data())) {
                 for (int i = 0; i < embd; ++i) {
                     ws.moe[size_t(i)] += p * ws.expert_out[size_t(i)];

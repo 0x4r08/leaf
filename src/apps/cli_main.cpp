@@ -32,6 +32,7 @@ struct Args {
     int expert_cache_mb = 0;
     bool gpu = true;
     int gpu_decode = -1;
+    int vram_expert_cache_mb = 0;
     bool gpu_attn = false;
     bool display_prompt = true;
 };
@@ -120,6 +121,7 @@ int main(int argc, char ** argv) {
         else if (a == "--gpu-decode") args.gpu_decode = 1;
         else if (a == "--no-gpu-decode") args.gpu_decode = 0;
         else if (a == "--gpu-attn") args.gpu_attn = true;
+        else if (a == "--vram-expert-cache-mb") args.vram_expert_cache_mb = std::atoi(next().c_str());
         else if (a == "--no-display-prompt") args.display_prompt = false;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else {
@@ -166,6 +168,7 @@ int main(int argc, char ** argv) {
     cfg.gpu = args.gpu;
     cfg.gpu_decode = args.gpu_decode;
     cfg.gpu_attn = args.gpu_attn;
+    cfg.vram_expert_cache_mb = args.vram_expert_cache_mb;
     auto eng = engine::Engine::create(*model, cfg, error);
     if (!eng) {
         std::fprintf(stderr, "engine error: %s\n", error.c_str());

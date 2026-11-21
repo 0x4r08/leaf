@@ -367,7 +367,7 @@ void batch_moe(EngineState & st, const format::Layer & layer, int layer_index, B
         }
 
 #if defined(LEAF_CUDA)
-        if (gpu_moe && cuda::gpu_context()->moe_run(int(layer.gate_exps.type), gsrc, usrc, dsrc,
+        if (gpu_moe && cuda::gpu_context()->moe_run(int(layer.gate_exps.type), layer_index, e, gsrc, usrc, dsrc,
                                                     b.gather.data(), int(ne), b.edown.data())) {
             for (int64_t i = 0; i < ne; ++i) {
                 const int32_t t = rows[size_t(i)];

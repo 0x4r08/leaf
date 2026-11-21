@@ -35,8 +35,12 @@ public:
     // Routed expert triplet: quantized gate/up/down -> FP16 tensor cores.
     bool moe_init(int max_tokens, int embd, int ff, std::string & error);
     bool moe_ready() const;
-    bool moe_run(int type, const void * gate, const void * up, const void * down,
-                 const float * x, int tokens, float * out);
+    bool moe_run(int type, int layer, int expert, const void * gate, const void * up,
+                 const void * down, const float * x, int tokens, float * out);
+    bool ecache_init(size_t bytes, size_t slot_bytes);
+    size_t ecache_hits() const;
+    size_t ecache_misses() const;
+    size_t ecache_bytes() const;
 
     // GPU mirror of the paged KV cache. Returns false when it does not fit.
     bool kv_init(int layers, int ctx, int kv_dim);

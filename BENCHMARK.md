@@ -29,7 +29,7 @@ tensor-core GEMMs. The CPU integer path remains available with `--no-gpu`.
 | CPU | 512 | 11.85 | 43,203 | 1.43 | 8,713 |
 | CPU | 2,048 | 12.76 | 160,491 | 0.57 | 9,189 |
 | GPU dense only | 512 | 16.42 | 31,182 | 0.70 | 8,810 |
-| GPU dense + experts | 512 | **45.54** | **11,244** | 1.48 | 9,843 |
+| GPU dense + experts | 512 | **40.8-45.5** | **11,244-12,553** | 1.0-1.5 | 9,843 |
 | GPU dense + experts | 2,048 | **69.37** | **29,524** | 0.55 | 8,992 |
 | GPU dense + experts | 8,192 | **48.96** | **167,307** | 0.50 | 7,482 |
 
@@ -69,6 +69,16 @@ expert triplets. At a 1 GiB budget on a 512-token prompt it reached a 2.3%
 hit rate and reduced decode from 2.57 to 1.54 tok/s, because the copy-on-miss
 cost outweighed the saved page-cache reads. It is disabled by default. The
 GPU expert staging path supersedes it whenever VRAM is available.
+
+## VRAM expert cache A/B
+
+A Tier-1 VRAM cache of quantized expert triplets was measured with a 1.5 GiB
+budget on the 512-token prompt. It reached a 0.000 hit rate: 40 layers x 256
+experts cannot fit in ~850 slots, and the prefill walk evicts every layer
+before decode reaches it. Decode fell to 0.92 tok/s against 1.0-1.5 tok/s
+without the cache, so the cache is opt-in (`--vram-expert-cache-mb`) and off
+by default. Reaching a useful hit rate needs the dense weights to leave VRAM
+first, which is the quantized-MMVQ path.
 
 ## Measured CUDA resource profile
 
